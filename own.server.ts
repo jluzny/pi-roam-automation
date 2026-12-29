@@ -11,6 +11,7 @@ import {
 	obj,
 	opt,
 	queries,
+	SessionId,
 	type Static,
 	str,
 	WorkspaceId,
@@ -49,24 +50,41 @@ const One = obj({ automation: AutomationId });
  * is sent to the main conversation of the session its thing lives in. `rows` reads one live, `ofThings` several.
  * `prepare` writes a new thing's row before the commit that makes it (refused where no session is, past
  * `SCHEDULES_MAX` there, or for a time it can't run at), `stands` marks it made (only then it runs) and `clear` removes
- * it: the kind's hooks. `change`, `pause`, `resume` and `run` are the kind's methods. It checks no caller: the things
- * layer admits them.
+ * it: the kind's hooks. `change`, `pause`, `resume` and `run` are the kind's methods; `agent` holds the session an
+ * agent is writing in (absent for people and the server), where the run limit is charged. It checks no caller: the
+ * things layer admits them.
  */
 export const AutomationStore = automationPlugin.local("store", {
-	version: 3,
+	version: 4,
 	params: {},
 	members: {
 		rows: queries(AutomationRow, { one: One }),
 		ofThings: method(obj({ automations: arr(AutomationId) }), arr(AutomationRow)),
 		prepare: method(
-			obj({ automation: AutomationId, workspace: WorkspaceId, task: str(), every: int(), first: opt(EpochMs) }),
+			obj({
+				automation: AutomationId,
+				workspace: WorkspaceId,
+				task: str(),
+				every: int(),
+				first: opt(EpochMs),
+				agent: opt(SessionId),
+			}),
 			nul(),
 		),
 		stands: method(One, nul()),
 		clear: method(One, nul()),
-		change: method(obj({ automation: AutomationId, task: opt(str()), every: opt(int()), next: opt(EpochMs) }), nul()),
+		change: method(
+			obj({
+				automation: AutomationId,
+				task: opt(str()),
+				every: opt(int()),
+				next: opt(EpochMs),
+				agent: opt(SessionId),
+			}),
+			nul(),
+		),
 		pause: method(One, nul()),
-		resume: method(One, nul()),
-		run: method(One, nul()),
+		resume: method(obj({ automation: AutomationId, agent: opt(SessionId) }), nul()),
+		run: method(obj({ automation: AutomationId, agent: opt(SessionId) }), nul()),
 	},
 });

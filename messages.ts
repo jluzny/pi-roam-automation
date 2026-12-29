@@ -67,6 +67,9 @@ export const messages = automationPlugin.messages({
 		noTime: "Choose when it runs.",
 		notASession: "An automation belongs in a session: make it there.",
 		tooMany: (most: number) => `This session has ${most} automations, the most it may have. Delete one first.`,
+		tooManyRuns: (at: string) => `The agent started too many runs in this session. Try again at ${at}.`,
+		scheduledRun:
+			"This run was started by a schedule, so it can't make, change, resume or run schedules. List, pause and remove still work.",
 		isDone: "It ran and is done. Choose a new time to run it again.",
 	},
 	de: {
@@ -122,6 +125,10 @@ export const messages = automationPlugin.messages({
 		noTime: "Wähl, wann sie läuft.",
 		notASession: "Eine Automatisierung gehört in eine Sitzung: Leg sie dort an.",
 		tooMany: (most: number) => `Diese Sitzung hat ${most} Automatisierungen, mehr gehen nicht. Lösch erst eine.`,
+		tooManyRuns: (at: string) =>
+			`Der Agent hat in dieser Sitzung zu viele Läufe gestartet. Versuch es wieder um ${at}.`,
+		scheduledRun:
+			"Dieser Lauf wurde von einem Zeitplan gestartet und kann keine Zeitpläne anlegen, ändern, fortsetzen oder ausführen. Auflisten, pausieren und löschen geht weiter.",
 		isDone: "Sie lief und ist erledigt. Wähl eine neue Zeit, damit sie noch einmal läuft.",
 	},
 });

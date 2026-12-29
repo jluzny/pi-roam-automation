@@ -2,7 +2,7 @@
 // agents' object their tools call (`agents.ts`), the Selection the owners' overview lists, and the tools kind's switches
 // (`serveToolSwitches`).
 
-import { callerKeyOf, defineFacet } from "@earendil-works/pi-roam/v1";
+import { callerKeyOf, defineFacet, type SessionId } from "@earendil-works/pi-roam/v1";
 import { switchesValue } from "@earendil-works/pi-roam/v1/harness";
 import { Gives, serveSelections, thingServer, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
 import { serveToolSwitches } from "@earendil-works/pi-roam/v1/server/harness";
@@ -33,6 +33,8 @@ export default defineFacet((host) => {
 			// Where the caller holds it: its place (a depth of 0), or one below.
 			const given = self.get(Gives, { workspace, callerKey: callerKeyOf(caller) }).answers;
 			const place = self.get(WorkspaceKindOf, { workspace }).kind;
+			// An agent's session, for the run limit its writes are charged to (never a person's).
+			const agent = caller.kind === "agent" ? { agent: workspace as unknown as SessionId } : {};
 			return {
 				task: () => self.derive([read], ([{ rows }]) => rows[0]?.task ?? ""),
 				timing: () => self.derive([read], ([{ rows }]) => (rows[0] === undefined ? GONE : timingOf(rows[0]))),
@@ -41,15 +43,23 @@ export default defineFacet((host) => {
 						[given, place],
 						([answers, kind]) => answers[thing]?.depth === 0 && kind === SessionWorkspace.name,
 					),
-				change: (args, ctx) => store.change({ automation: thing, ...args }, ctx),
+				change: (args, ctx) => store.change({ automation: thing, ...args, ...agent }, ctx),
 				pause: (_args, ctx) => store.pause({ automation: thing }, ctx),
-				resume: (_args, ctx) => store.resume({ automation: thing }, ctx),
-				runNow: (_args, ctx) => store.run({ automation: thing }, ctx),
+				resume: (_args, ctx) => store.resume({ automation: thing, ...agent }, ctx),
+				runNow: (_args, ctx) => store.run({ automation: thing, ...agent }, ctx),
 			};
 		},
 		/** Its row, before the commit that makes it: refused anywhere but in a session. */
-		making: async ({ thing, workspace, input }, ctx) => {
-			await (await ctx.get(AutomationStore, {})).prepare({ automation: thing, workspace, ...input }, ctx);
+		making: async ({ thing, workspace, input, by }, ctx) => {
+			await (await ctx.get(AutomationStore, {})).prepare(
+				{
+					automation: thing,
+					workspace,
+					...input,
+					...(by.kind === "agent" ? { agent: workspace as unknown as SessionId } : {}),
+				},
+				ctx,
+			);
 		},
 		/** It stands: it runs from now on. */
 		made: async ({ thing }, ctx) => {

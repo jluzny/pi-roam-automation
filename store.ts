@@ -39,6 +39,7 @@ import {
 import { ServerRuntime, setRowFacts, ThingKinds, Things, WorkspaceKindOf } from "@earendil-works/pi-roam/v1/server";
 import { SessionWorkspace } from "@earendil-works/pi-roam/v1/sessions";
 import { AutomationId, AutomationKind, type AutomationSummary } from "./contract.ts";
+import { AgentRuns, chargeAgent } from "./limits.ts";
 import { messages } from "./messages.ts";
 import { moveOldSchedules, OldSchedules, oldRowOf } from "./old-schedules.ts";
 import { type AutomationRow, AutomationStore } from "./own.server.ts";
@@ -85,6 +86,7 @@ const TIMER_MAX_MS = 2 ** 31 - 1;
 export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 	host.serve(AutomationStore, (_params, self) => {
 		const rows = self.table(Rows);
+		const agentRuns = self.table(AgentRuns);
 		const old = self.table(OldSchedules);
 		const things = self.get(Things, {});
 		const kinds = self.registry(ThingKinds);
@@ -287,10 +289,11 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						found.push(rowOf(row));
 					return found;
 				}, ctx),
-			prepare: async ({ automation, workspace, task, every, first }, ctx) => {
+			prepare: async ({ automation, workspace, task, every, first, agent }, ctx) => {
 				if ((await ctx.get(WorkspaceKindOf, { workspace })).kind.value !== SessionWorkspace.name)
 					throw NOT_A_SESSION;
 				const pi = await things.pi({}, ctx);
+				let chargeAt: number | undefined;
 				const making = await self.tx(async (tx): Promise<ReadonlySet<string> | undefined> => {
 					const was = await oldRowOf(tx, old, pi, automation);
 					if (was !== undefined) {
@@ -306,15 +309,18 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 						return undefined;
 					}
 					const now = epochNow();
-					refuseTiming(every, first, now);
+					refuseTiming(every, first, now, false, agent !== undefined);
 					const others = await makingIn(tx, workspace);
+					const nextAt = first ?? epochOf(now + every * 60_000);
+					if (agent !== undefined && (every === ONCE || (first !== undefined && first < now + every * 60_000)))
+						chargeAt = now;
 					tx.put(rows, {
 						automation,
 						origin: automation,
 						task,
 						every,
 						paused: false,
-						nextAt: first ?? epochOf(now + every * 60_000),
+						nextAt,
 						lastAt: epochOf(0),
 						runs: 0,
 						lastError: "",
@@ -330,6 +336,19 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				const list = await ctx.get(ThingsList, { workspace, kind: AutomationKind.name, from: "here" });
 				const { rows: living } = await until(list.list, () => true, ctx);
 				if (new Set([...making, ...living.map(({ thing }) => thing)]).size >= SCHEDULES_MAX) throw TOO_MANY;
+				if (agent !== undefined && chargeAt !== undefined) {
+					const session = agent;
+					const now = chargeAt;
+					const until = await self.tx((tx) => chargeAgent(tx, agentRuns, session, now), ctx);
+					if (until > 0) {
+						// A refused make leaves nothing behind, not even its prepared row.
+						await self.tx((tx) => {
+							tx.delete(rows, { automation });
+							return null;
+						}, ctx);
+						throw tooManyRuns(until);
+					}
+				}
 				return null;
 			},
 			stands: async ({ automation }, ctx) => {
@@ -341,15 +360,29 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 					tx.delete(rows, { automation });
 					return null;
 				}, ctx),
-			change: ({ automation, task, every, next }, ctx) =>
-				update(
-					automation,
-					(row, now) => {
-						const interval = every ?? row.every;
-						if (every !== undefined || next !== undefined)
-							// Made a one-off without a new time, it keeps the run it has.
-							refuseTiming(interval, next ?? (every === ONCE ? row.nextAt : undefined), now, next === undefined);
-						return {
+			change: async ({ automation, task, every, next, agent }, ctx) => {
+				await self.tx(async (tx) => {
+					const row = await tx.get(rows, { automation });
+					if (row === undefined) return;
+					const now = epochNow();
+					const timing = every !== undefined || next !== undefined;
+					if (timing)
+						// Made a one-off without a new time, it keeps the run it has.
+						refuseTiming(
+							every ?? row.every,
+							next ?? (every === ONCE ? row.nextAt : undefined),
+							now,
+							next === undefined,
+							agent !== undefined,
+						);
+					if (agent !== undefined && timing) {
+						const until = await chargeAgent(tx, agentRuns, agent, now);
+						if (until > 0) throw tooManyRuns(until);
+					}
+					tx.update(
+						rows,
+						{ automation },
+						{
 							...(task === undefined ? {} : { task }),
 							...(every === undefined ? {} : { every }),
 							...(next !== undefined
@@ -357,10 +390,12 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 								: every !== undefined && every !== ONCE
 									? { nextAt: epochOf(now + every * 60_000) }
 									: {}),
-						};
-					},
-					ctx,
-				),
+						},
+					);
+				}, ctx);
+				await publish(automation);
+				return null;
+			},
 			pause: ({ automation }, ctx) =>
 				update(
 					automation,
@@ -372,23 +407,43 @@ export function serveStore(host: FacetHost<PiRoamPrincipal>): void {
 				),
 			// Its runs missed while paused aren't caught up: the next one is the first slot after now. A one-off whose time
 			// passed meanwhile runs at once: its one run never happened.
-			resume: ({ automation }, ctx) =>
-				update(
-					automation,
-					(row, now) => {
-						if (isDone(row.nextAt)) throw done(automation, "resume");
-						const missed = row.nextAt <= now && row.every !== ONCE;
-						return {
+			resume: async ({ automation, agent }, ctx) => {
+				await self.tx(async (tx) => {
+					const row = await tx.get(rows, { automation });
+					if (row === undefined) return;
+					const now = epochNow();
+					if (isDone(row.nextAt)) throw done(automation, "resume");
+					// A paused one-off whose time passed runs at once: an agent resuming it pays for that run here.
+					if (agent !== undefined && row.paused && row.every === ONCE && row.nextAt <= now) {
+						const until = await chargeAgent(tx, agentRuns, agent, now);
+						if (until > 0) throw tooManyRuns(until);
+					}
+					const missed = row.nextAt <= now && row.every !== ONCE;
+					tx.update(
+						rows,
+						{ automation },
+						{
 							paused: false,
 							...(missed ? { nextAt: epochOf(nextSlot(row.nextAt, row.every, now)) } : {}),
-						};
-					},
-					ctx,
-				),
-			run: async ({ automation }, ctx) => {
-				const row = await self.tx((tx) => tx.get(rows, { automation }), ctx);
+						},
+					);
+				}, ctx);
+				await publish(automation);
+				return null;
+			},
+			run: async ({ automation, agent }, ctx) => {
+				const now = epochNow();
+				const row = await self.tx(async (tx) => {
+					const found = await tx.get(rows, { automation });
+					if (found === undefined) return undefined;
+					if (agent !== undefined) {
+						const until = await chargeAgent(tx, agentRuns, agent, now);
+						if (until > 0) throw tooManyRuns(until);
+					}
+					return found;
+				}, ctx);
 				// Not waited for: the agents asking run in the session it wakes, and their run must not wait on its next.
-				if (row !== undefined) start(row, { kind: "now", at: epochNow() }, await live);
+				if (row !== undefined) start(row, { kind: "now", at: now }, await live);
 				return null;
 			},
 		};
@@ -434,16 +489,26 @@ function soonest(now: number): number {
 
 /**
  * Throws unless an automation may run every `every` minutes with its next run at `at`, as of `now`; `keeps`: the time
- * is the one it has, so it may be close.
+ * is the one it has, so it may be close; `agent`: an agent sets `at` (at least a minute ahead, whatever the interval).
  */
-function refuseTiming(every: number, at: EpochMs | undefined, now: EpochMs, keeps = false): void {
-	const refused = timingRefusal({ every, at }, { now, soonest: keeps ? 0 : soonest(now) });
+function refuseTiming(every: number, at: EpochMs | undefined, now: EpochMs, keeps = false, agent = false): void {
+	const lead = soonest(now);
+	const refused = timingRefusal({ every, at }, { now, soonest: keeps ? 0 : lead });
 	if (refused !== undefined) throw REFUSALS[refused];
+	if (agent && !keeps && at !== undefined && at < lead) throw REFUSALS.tooSoon;
+}
+
+/** Refused for an agent-started run over its session's limit; `until` is when another is allowed. */
+function tooManyRuns(until: number): unknown {
+	const at = new Date(until).toISOString();
+	return invalid("args", `automation: the agent started too many runs in this session; try again at ${at}`, {
+		message: messages.message("tooManyRuns", at),
+	});
 }
 
 const REFUSALS = {
 	tooOften: invalid("args", "automation: the shortest interval is 15m", { message: messages.message("tooOften") }),
-	tooSoon: invalid("args", "automation: a one-off runs at least a minute from now: give it a later time", {
+	tooSoon: invalid("args", "automation: a run must be at least a minute from now: give it a later time", {
 		message: messages.message("tooSoon"),
 	}),
 	tooFar: invalid("args", "automation: a run may be set at most a year ahead", {

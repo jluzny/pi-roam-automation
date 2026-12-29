@@ -16,6 +16,12 @@
 - The agents' tools work as before; a schedule's id is its thing's (the old id still works).
 - The set of the agents' tools is named Automation tools (it was Automation, like the kind). A Pi that has it keeps the
   old name; rename it where you like.
+- A scheduled-only run (an automation input with no person's input) can't create, change (including renaming), resume
+  or run automations (`list`, `pause` and `remove` still work); a person's steered message or one merged with a queued
+  scheduled input keeps them usable. This holds after a handoff, compaction, continuation or restart mid-run.
+- Runs started by a subagent's report, another agent or a plugin don't carry the schedule's origin; as a backstop,
+  agent writes that start runs are limited per session to 4 a rolling hour and 48 a rolling day. People's writes and
+  regular repeating slots are not limited. Agents must set `first`/`next` times at least a minute ahead.
 
 ## [0.2.0]
 

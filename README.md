@@ -50,7 +50,11 @@ It has no runtime dependencies.
   alone; another session's is refused as unknown. `schedule` is the thing's id. `every` is a whole number and `m`, `h`
   or `d` (`"90m"`, `"13h"`, `"1d"`), 15 minutes to 365 days; `first` and `next` are ISO date-times with a zone. At most
   20 automations a session. Each answer says when a schedule runs: `"every 13h"`, `"once at <time>"` or
-  `"ran once at <time>"`.
+  `"ran once at <time>"`. In a scheduled-only run (one with an automation input and no person's input), `schedule`,
+  `change` (including renaming), `resume` and `run` are refused: schedules can't schedule. `list`, `pause` and
+  `remove` still work; a person's message steered into the run or merged with a queued scheduled input keeps them
+  usable. The refusal reads the run's first input and every input in it, so a handoff, compaction, continuation or
+  restart mid-run keeps it.
 - **One-offs:** `schedule` with `first` alone (no `every`) runs once at that time, a minute to a year ahead. For
   reminders ("remind me to call the dentist in 2 hours", "tomorrow at 9, tell me to send the invoice"), follow-ups
   ("look at the deploy again tonight and tell me whether the errors are gone") and waiting on others ("check back on
@@ -97,6 +101,13 @@ posts: a check that finds nothing new stays quiet in the channel.
 ## Limits
 
 - An automation wakes its session's main conversation; a subagent (a Discord thread's) can't make one.
+- A subagent spawned in a scheduled run reports back as its own input, and so do another session's agent, a plugin and
+  a later answer to the agent's own question: those runs don't carry the schedule's origin, so the tools can't refuse
+  them. A widget's send counts as a person's input, so a run it joins keeps the tools usable. As a backstop, an agent's
+  writes that start runs (making a one-off or a schedule sooner than one interval, moving its time or interval, resuming
+  an overdue one-off, `run`) are limited per session to 4 in a rolling hour and 48 in a rolling day, charged with the
+  write. People's writes and regular repeating slots are never limited; the count survives deleting and recreating
+  automations and restarts. Agents must set `first`/`next` at least a minute ahead.
 - The overview over all sessions is the owners'; other people see the automations of the sessions they are in.
 - Pi Roam 1.11 shows a thing's status on its own page only: a session's Things list the automations by name, without
   when they run. It also offers Automation under + New in places that are no session, where the form says where one

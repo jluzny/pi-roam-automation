@@ -30,12 +30,12 @@ const BROWSER = {
 
 const DESKTOP: Viewport = { width: 1300, height: 860, phone: false };
 
-/** The first session's agent: schedules the tweets every 13 hours, due a minute ago, then answers its run. */
+/** The first session's agent: schedules the tweets every 13 hours, due in a moment (the tests' lead), then answers its run. */
 const TWEETS_SCRIPT = [
 	script(
 		`return await ${TOOLS}schedule({ name: 'Tweets from @badlogicgames', every: '13h', ` +
 			"prompt: 'Read the new posts of @badlogicgames on X since the last run and tell me what is new, in a few lines.', " +
-			"first: new Date(Date.now() - 60000).toISOString() });",
+			"first: new Date(Date.now() + 700).toISOString() });",
 	),
 	"Done: Tweets from @badlogicgames runs every 13 hours, the first time right now.",
 	[

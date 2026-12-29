@@ -40,11 +40,11 @@ import {
 	type World,
 } from "./world.ts";
 
-/** The first session's agent: schedules "News" every hour, due a minute ago, then answers each run. */
+/** The first session's agent: schedules "News" every hour, due in a moment (the tests' lead), then answers each run. */
 const FIRST_SCRIPT = [
 	script(
 		`return await ${TOOLS}schedule({ name: 'News', prompt: 'Check the news', ` +
-			"every: '1h', first: new Date(Date.now() - 60000).toISOString() });",
+			"every: '1h', first: new Date(Date.now() + 700).toISOString() });",
 	),
 	"Scheduled.",
 	"Report: nothing new.",
@@ -68,6 +68,7 @@ afterEach(async () => {
 });
 
 it("runs a schedule the agent made: its task reaches the session as the plugin's input, then its next slot", async () => {
+	process.env.AUTOMATION_ONCE_LEAD_MS = "500";
 	await sessionsAnswer(world, FIRST_SCRIPT);
 	const session = await newSession(world, "News desk");
 	const before = Date.now();
@@ -82,11 +83,12 @@ it("runs a schedule the agent made: its task reaches the session as the plugin's
 	assert.match(text, /nothing worth reporting, answer with exactly NO_REPLY/);
 	const { nextAt, lastError } = await timing(world, news, ({ runs }) => runs === 1, "the run written");
 	assert.equal(lastError, "");
-	// Due a minute before it was made: the next slot is that slot plus one hour.
-	assert.ok(nextAt > before + 58 * MINUTE && nextAt < Date.now() + 60 * MINUTE, `nextAt ${nextAt}`);
+	// Due just after it was made: the next slot is that slot plus one hour.
+	assert.ok(nextAt > before + 59 * MINUTE && nextAt < before + 62 * MINUTE, `nextAt ${nextAt}`);
 });
 
 it("runs, pauses, resumes and deletes through the thing; its name is the thing's", async () => {
+	process.env.AUTOMATION_ONCE_LEAD_MS = "500";
 	await sessionsAnswer(world, FIRST_SCRIPT);
 	const session = await newSession(world, "News desk");
 	await say(world, session, "Check the news every hour");
@@ -165,28 +167,35 @@ it("runs a one-off once at its time and keeps it done: run now runs it again, re
 it("moves a done one-off to a new time, where it runs again, and makes it repeat with an interval", async () => {
 	process.env.AUTOMATION_ONCE_LEAD_MS = "500";
 	const mine = `(await ${TOOLS}list({})).schedules[0].schedule`;
+	// The scheduled runs only report; a person's turns move the one-off and then make it repeat.
 	await sessionsAnswer(world, [
 		REMINDER,
 		"Scheduled.",
+		"Reminder: call Ann.",
 		script(`return await ${TOOLS}change({ schedule: ${mine}, next: new Date(Date.now() + 1500).toISOString() });`),
 		"Moved.",
+		"Reminder again: call Ann.",
 		script(`return await ${TOOLS}change({ schedule: ${mine}, every: '1h', name: 'Call Ann' });`),
 		"Repeats now.",
 	]);
 	const session = await newSession(world, "Reminders");
 	await say(world, session, "Remind me in a bit to call Ann");
+	await runsOf(world, session, 1);
+	await say(world, session, "Move it a little later");
+	await entriesOf(world, session, (all) => JSON.stringify(all).includes("Moved."), "the move");
 	await runsOf(world, session, 2);
 	const before = Date.now();
-	const call = await named(world, "Call Ann");
-	const repeating = await timing(world, call, ({ every }) => every === 60, "the one-off repeating");
-	assert.equal(repeating.runs, 2);
-	assert.ok(repeating.nextAt > before + 58 * MINUTE, `nextAt ${repeating.nextAt}`);
+	await say(world, session, "Make it hourly and call it Call Ann");
 	const entries = await entriesOf(
 		world,
 		session,
 		(all) => JSON.stringify(all).includes("Repeats now."),
 		"the agent's last answer",
 	);
+	const call = await named(world, "Call Ann");
+	const repeating = await timing(world, call, ({ every }) => every === 60, "the one-off repeating");
+	assert.equal(repeating.runs, 2);
+	assert.ok(repeating.nextAt > before + 58 * MINUTE, `nextAt ${repeating.nextAt}`);
 	assert.match(JSON.stringify(entries), /every 1h/);
 });
 
@@ -317,6 +326,7 @@ it("is made in a session only, by an Editor; a Viewer sees it and changes nothin
 });
 
 it("keeps another session's agent off a schedule: unknown to it, unchanged", async () => {
+	process.env.AUTOMATION_ONCE_LEAD_MS = "500";
 	await sessionsAnswer(world, FIRST_SCRIPT);
 	const first = await newSession(world, "News desk");
 	await say(world, first, "Check the news every hour");
